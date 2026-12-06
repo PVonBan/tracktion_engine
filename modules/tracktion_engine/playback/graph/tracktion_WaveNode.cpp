@@ -1695,6 +1695,7 @@ struct WaveNode::PerChannelState
     // R8 (the CPU ledger, 2026-12-06): a block at a ratio of exactly 1 is added straight (processSection); `tail` holds the
     // three source samples before the next block's read, so the resampler can be put back in state if the ratio moves
     bool straight = false;
+    bool aligned = false;       // the resampler's sub-sample position is whole (after priming, or only ratio-1 blocks since)
     float tail[3] = { 0.0f, 0.0f, 0.0f };
 };
 
@@ -1981,6 +1982,7 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
                 float discarded[resamplerLatency];
                 state.resampler.process (1.0, src, discarded, resamplerLatency);
                 state.straight = false;
+                state.aligned = true;
             }
 
             // R8 (the CPU ledger, 2026-12-06): at a ratio of exactly 1 the resampler's output is the source sample for
@@ -1993,7 +1995,10 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
             static const bool noStraight = getenv ("R8_LEDGER_NOLAGRANGE") != nullptr;
             const float gain = gains[channel & 1];
 
-            if (! noStraight && ratio == 1.0 && numFrames >= 3)
+            // (only while the resampler's sub-sample position is whole: a block at another ratio, from a clip offset that is
+            // not a whole number of samples, leaves it fractional, and from then on the resampler interpolates even at a
+            // ratio of 1, until the next reset)
+            if (! noStraight && ratio == 1.0 && numFrames >= 3 && state.aligned)
             {
                 for (int i = 0; i < (int) numFrames; ++i)
                     dest[i] = dest[i] + gain * src[i];                      // (as GenericInterpolator::processAddingCallback)
@@ -2015,6 +2020,7 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
                 }
 
                 state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gain);
+                if (ratio != 1.0) state.aligned = false;
             }
 
             if (lastSampleFadeLength > 0)
