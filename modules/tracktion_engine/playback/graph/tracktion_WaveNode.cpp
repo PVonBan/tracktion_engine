@@ -266,6 +266,10 @@ public:
             resamplers.emplace_back();
             resamplers.back().reset();
         }
+
+        history.resize (resamplers.size());
+        for (auto& h : history)
+            h.fill (0.0f);
     }
 
     void reset() override
@@ -379,7 +383,7 @@ public:
     }
 
     static constexpr int historyLength = 5;              // (juce::LagrangeInterpolator's memory)
-    std::vector<std::array<float, historyLength>> history { resamplers.size() };
+    std::vector<std::array<float, historyLength>> history;   // (sized in the constructor, after resamplers)
     bool shortcut = false;
 
     const double destSampleRate;
