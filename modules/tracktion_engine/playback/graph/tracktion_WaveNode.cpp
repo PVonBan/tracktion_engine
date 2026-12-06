@@ -1692,6 +1692,10 @@ struct WaveNode::PerChannelState
     juce::LagrangeInterpolator resampler;
     float lastSample = 0;
     bool resamplerNeedsPriming = true;
+    // R8 (the CPU ledger, 2026-12-06): a block at a ratio of exactly 1 is added straight (processSection); `tail` holds the
+    // three source samples before the next block's read, so the resampler can be put back in state if the ratio moves
+    bool straight = false;
+    float tail[3] = { 0.0f, 0.0f, 0.0f };
 };
 
 
@@ -1937,6 +1941,7 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
         {
             state->resampler.reset();
             state->resamplerNeedsPriming = true;
+            state->straight = false;
             state->lastSample = 0.0;
         }
 
@@ -1975,9 +1980,42 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
             {
                 float discarded[resamplerLatency];
                 state.resampler.process (1.0, src, discarded, resamplerLatency);
+                state.straight = false;
             }
 
-            state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gains[channel & 1]);
+            // R8 (the CPU ledger, 2026-12-06): at a ratio of exactly 1 the resampler's output is the source sample for
+            // sample (its coefficients at a sub-sample position of 0 are exactly 1 and 0; it consumes from src + latency and
+            // answers from latency samples back: src[i]), and it cost 3,740 instructions a sample for 32 tracks, more than
+            // reading the files. So the block is added straight, as the resampler adds it (old + gain * sample), and the
+            // three source samples before the next read are kept. When the ratio moves off 1 the resampler is first put
+            // back in the state it would have had (the last five consumed samples, in order), so varispeed carries on from
+            // the same place. R8_LEDGER_NOLAGRANGE=1 turns it off (the ledger's A/B); tests/ledger_null.sh is the null.
+            static const bool noStraight = getenv ("R8_LEDGER_NOLAGRANGE") != nullptr;
+            const float gain = gains[channel & 1];
+
+            if (! noStraight && ratio == 1.0 && numFrames >= 3)
+            {
+                for (int i = 0; i < (int) numFrames; ++i)
+                    dest[i] = dest[i] + gain * src[i];                      // (as GenericInterpolator::processAddingCallback)
+
+                // (the next block's src[0] is this block's src[numFrames]: the three before it)
+                state.tail[0] = src[numFrames - 3]; state.tail[1] = src[numFrames - 2]; state.tail[2] = src[numFrames - 1];
+                state.straight = true;
+            }
+            else
+            {
+                if (std::exchange (state.straight, false))
+                {
+                    // (the last five consumed: the three kept, then this block's src[0], src[1]; the resampler consumes on
+                    // from src[2] below)
+                    const float five[5] = { state.tail[0], state.tail[1], state.tail[2], src[0], src[1] };
+                    float discarded[5];
+                    state.resampler.reset();
+                    state.resampler.process (1.0, five, discarded, 5);
+                }
+
+                state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gain);
+            }
 
             if (lastSampleFadeLength > 0)
             {
