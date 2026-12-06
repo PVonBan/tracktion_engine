@@ -266,10 +266,6 @@ public:
             resamplers.emplace_back();
             resamplers.back().reset();
         }
-
-        history.resize (resamplers.size());
-        for (auto& h : history)
-            h.fill (0.0f);
     }
 
     void reset() override
@@ -277,10 +273,6 @@ public:
         for (auto& r : resamplers)
             r.reset();
 
-        for (auto& h : history)
-            h.fill (0.0f);
-
-        shortcut = false;
         hasBeenReset = true;
         timeSourceIsAheadDueToLatency = {};
     }
@@ -349,42 +341,16 @@ public:
             destScratchView.clear();
 
             if (! readResampling (destScratchView, *source, modifiedNumSourceFramesToRead,
-                                  resamplers, std::to_array (gains), &history))
+                                  resamplers, std::to_array (gains)))
                 return false;
 
             copy (destBuffer, destScratchView.fromFrame (numFramesToDrop));
             return true;
         }
 
-        // R8 (the CPU ledger, 2026-12-06): at a ratio of exactly 1 (the file at the session's rate, no varispeed) the
-        // Lagrange interpolator's output is the source delayed by its latency, sample for sample (its coefficients at a
-        // sub-sample position of 0 are exactly 1 and 0), and it cost 3,740 instructions a sample for 32 tracks, more than
-        // reading the files. So it is not called: each output is the source sample two back (the last five source samples
-        // are kept), added as the interpolator adds it (old + gain * sample). When the ratio moves off 1 the interpolators
-        // are first put back in the state they would have had (reset, then fed those five samples), so varispeed starts
-        // from the same place as before. Bit for bit against the interpolator: r8qa perf16 --lagrange-check, tests/ledger_null.sh.
-        static const bool noShortcut = getenv ("R8_LEDGER_NOLAGRANGE") != nullptr;    // (the ledger's A/B)
-        if (! noShortcut && ratio == 1.0 && numSourceFramesToRead == (int) numDestFrames)
-        {
-            shortcut = true;
-            return readStraight (destBuffer, *source, (int) numDestFrames, history, std::to_array (gains));
-        }
-
-        if (std::exchange (shortcut, false))
-            for (size_t c = 0; c < resamplers.size() && c < history.size(); ++c)
-            {
-                float scratch[historyLength] = {};
-                resamplers[c].reset();
-                resamplers[c].process (1.0, history[c].data(), scratch, historyLength);
-            }
-
         return readResampling (destBuffer, *source, numSourceFramesToRead,
-                               resamplers, std::to_array (gains), &history);
+                               resamplers, std::to_array (gains));
     }
-
-    static constexpr int historyLength = 5;              // (juce::LagrangeInterpolator's memory)
-    std::vector<std::array<float, historyLength>> history;   // (sized in the constructor, after resamplers)
-    bool shortcut = false;
 
     const double destSampleRate;
     const double sourceSampleRate { source->getSampleRate() };
@@ -395,62 +361,10 @@ public:
     TimeDuration timeSourceIsAheadDueToLatency;
     bool hasBeenReset = true;
 
-    // (the last historyLength source samples of a channel, oldest first, after `src[0..n)`)
-    static void keepHistory (std::array<float, historyLength>& h, const float* src, int n)
-    {
-        float next[historyLength];
-        for (int k = 0; k < historyLength; ++k)
-        {
-            const int i = n - historyLength + k;            // the sample's place in src; negative = from the old history
-            next[k] = i >= 0 ? src[i] : h[(size_t) (i + historyLength)];
-        }
-        std::copy (std::begin (next), std::end (next), h.begin());
-    }
-
-    static bool readStraight (choc::buffer::ChannelArrayView<float> destBuffer,
-                              AudioReader& sourceReader, int numFrames,
-                              std::vector<std::array<float, historyLength>>& history,
-                              const std::array<float, 2> gains)
-    {
-        const auto numChannels = destBuffer.getNumChannels();
-        constexpr int latency = (int) juce::LagrangeInterpolator::getBaseLatency();     // 2
-
-        AudioScratchBuffer fileData ((int) numChannels, numFrames);
-        auto fileDataView = toBufferView (fileData.buffer);
-        const bool ok = sourceReader.readSamples (fileDataView);
-
-        for (choc::buffer::ChannelCount channel = 0; channel < numChannels; ++channel)
-        {
-            if (channel < (choc::buffer::ChannelCount) history.size())
-            {
-                const auto src = fileData.buffer.getReadPointer ((int) channel);
-                auto dest = destBuffer.getChannel (channel).data.data;
-                auto& h = history[(size_t) channel];
-                const float gain = gains[channel & 1];
-
-                for (int i = 0; i < numFrames; ++i)
-                {
-                    const int j = i - latency;
-                    const float sample = j >= 0 ? src[j] : h[(size_t) (j + historyLength)];
-                    dest[i] = dest[i] + gain * sample;      // (as GenericInterpolator::processAddingCallback)
-                }
-
-                keepHistory (h, src, numFrames);
-            }
-            else
-            {
-                destBuffer.getChannel (channel).clear();
-            }
-        }
-
-        return ok;
-    }
-
     static bool readResampling (choc::buffer::ChannelArrayView<float> destBuffer,
                                 AudioReader& sourceReader, int numSourceFramesToRead,
                                 std::vector<juce::LagrangeInterpolator>& resamplers_,
-                                const std::array<float, 2> gains,
-                                std::vector<std::array<float, historyLength>>* history = nullptr)
+                                const std::array<float, 2> gains)
     {
         const auto numChannels = destBuffer.getNumChannels();
         const auto numDestFrames = destBuffer.getNumFrames();
@@ -470,9 +384,6 @@ public:
 
                 auto& resampler = resamplers_[(size_t) channel];
                 resampler.processAdding (resamplerRatio, src, dest, (int) numDestFrames, gains[channel & 1]);
-
-                if (history != nullptr && channel < (choc::buffer::ChannelCount) history->size())
-                    keepHistory ((*history)[(size_t) channel], src, numSourceFramesToRead);
             }
             else
             {
@@ -1692,11 +1603,6 @@ struct WaveNode::PerChannelState
     juce::LagrangeInterpolator resampler;
     float lastSample = 0;
     bool resamplerNeedsPriming = true;
-    // R8 (the CPU ledger, 2026-12-06): a block at a ratio of exactly 1 is added straight (processSection); `tail` holds the
-    // three source samples before the next block's read, so the resampler can be put back in state if the ratio moves
-    bool straight = false;
-    bool aligned = false;       // the resampler's sub-sample position is whole (after priming, or only ratio-1 blocks since)
-    float tail[3] = { 0.0f, 0.0f, 0.0f };
 };
 
 
@@ -1942,7 +1848,6 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
         {
             state->resampler.reset();
             state->resamplerNeedsPriming = true;
-            state->straight = false;
             state->lastSample = 0.0;
         }
 
@@ -1981,47 +1886,9 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
             {
                 float discarded[resamplerLatency];
                 state.resampler.process (1.0, src, discarded, resamplerLatency);
-                state.straight = false;
-                state.aligned = true;
             }
 
-            // R8 (the CPU ledger, 2026-12-06): at a ratio of exactly 1 the resampler's output is the source sample for
-            // sample (its coefficients at a sub-sample position of 0 are exactly 1 and 0; it consumes from src + latency and
-            // answers from latency samples back: src[i]), and it cost 3,740 instructions a sample for 32 tracks, more than
-            // reading the files. So the block is added straight, as the resampler adds it (old + gain * sample), and the
-            // three source samples before the next read are kept. When the ratio moves off 1 the resampler is first put
-            // back in the state it would have had (the last five consumed samples, in order), so varispeed carries on from
-            // the same place. R8_LEDGER_NOLAGRANGE=1 turns it off (the ledger's A/B); tests/ledger_null.sh is the null.
-            static const bool noStraight = getenv ("R8_LEDGER_NOLAGRANGE") != nullptr;
-            const float gain = gains[channel & 1];
-
-            // (only while the resampler's sub-sample position is whole: a block at another ratio, from a clip offset that is
-            // not a whole number of samples, leaves it fractional, and from then on the resampler interpolates even at a
-            // ratio of 1, until the next reset)
-            if (! noStraight && ratio == 1.0 && numFrames >= 3 && state.aligned)
-            {
-                for (int i = 0; i < (int) numFrames; ++i)
-                    dest[i] = dest[i] + gain * src[i];                      // (as GenericInterpolator::processAddingCallback)
-
-                // (the next block's src[0] is this block's src[numFrames]: the three before it)
-                state.tail[0] = src[numFrames - 3]; state.tail[1] = src[numFrames - 2]; state.tail[2] = src[numFrames - 1];
-                state.straight = true;
-            }
-            else
-            {
-                if (std::exchange (state.straight, false))
-                {
-                    // (the last five consumed: the three kept, then this block's src[0], src[1]; the resampler consumes on
-                    // from src[2] below)
-                    const float five[5] = { state.tail[0], state.tail[1], state.tail[2], src[0], src[1] };
-                    float discarded[5];
-                    state.resampler.reset();
-                    state.resampler.process (1.0, five, discarded, 5);
-                }
-
-                state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gain);
-                if (ratio != 1.0) state.aligned = false;
-            }
+            state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gains[channel & 1]);
 
             if (lastSampleFadeLength > 0)
             {
