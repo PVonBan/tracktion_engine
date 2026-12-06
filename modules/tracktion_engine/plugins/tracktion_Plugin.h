@@ -55,16 +55,6 @@ struct PluginRenderContext
                          TimeRange editTime, bool playing, bool scrubbing, bool rendering,
                          bool allowBypassedProcessing) noexcept;
 
-    /** @deprecated Use the constructor without the bufferChannels parameter.
-        The destBufferChannels field was never used by the engine.
-    */
-    PluginRenderContext (juce::AudioBuffer<float>* buffer,
-                         const juce::AudioChannelSet& bufferChannels,
-                         int bufferStart, int bufferSize,
-                         MidiMessageArray* midiBuffer, double midiOffset,
-                         TimeRange editTime, bool playing, bool scrubbing, bool rendering,
-                         bool allowBypassedProcessing) noexcept;
-
     /** Creates a copy of another PluginRenderContext. */
     PluginRenderContext (const PluginRenderContext&) = default;
     PluginRenderContext (PluginRenderContext&&) = default;
@@ -78,8 +68,9 @@ struct PluginRenderContext
     */
     juce::AudioBuffer<float>* destBuffer = nullptr;
 
-    /** @deprecated This field is not used by the engine and will be removed in a future version. */
-    juce::AudioChannelSet destBufferChannels;
+    // R8 (the CPU ledger, 2026-12-06): the deprecated, never-read `destBufferChannels` (a juce::AudioChannelSet, a
+    // BigInteger built and freed on every plug-in call: 2.3 million free() calls in 1.5 s of 32 tracks at 16 samples)
+    // and the constructor that took it are gone.
 
     /** The index of the start point in the audio buffer from which data must be written. */
     int bufferStartSample = 0;

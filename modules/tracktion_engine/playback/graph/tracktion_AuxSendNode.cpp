@@ -138,7 +138,20 @@ void R8SendGains::workOut (AuxSendPlugin& sendPlugin, tracktion::graph::PlayHead
     constexpr int64_t grid = 16;
     const float plain = src == nullptr ? level (0.0, sendPlugin, nullptr) : 0.0f;
     if (src == nullptr)
+    {
         gridValid = false;
+
+        // R8 (the CPU ledger, 2026-12-06): no lane, no glide under way and the level where it was: every gain the loop
+        // below would store is `cur`, and it would leave the state as it is. (The host's channel node does not even get
+        // here in that case: it multiplies by the one constant.)
+        const float target = silent ? 0.0f : plain * sign;
+        if (started && left == 0 && target == cur)
+        {
+            std::fill (gains.begin(), gains.begin() + (ptrdiff_t) numFrames, cur);
+            numGains = numFrames;
+            return;
+        }
+    }
 
     for (choc::buffer::FrameCount i = 0; i < numFrames; ++i)
     {

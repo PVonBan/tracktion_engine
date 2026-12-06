@@ -23,20 +23,6 @@ PluginRenderContext::PluginRenderContext (juce::AudioBuffer<float>* buffer,
       allowBypassedProcessing (shouldAllowBypassedProcessing)
 {}
 
-PluginRenderContext::PluginRenderContext (juce::AudioBuffer<float>* buffer,
-                                          const juce::AudioChannelSet& bufferChannels,
-                                          int bufferStart, int bufferSize,
-                                          MidiMessageArray* midiBuffer, double midiOffset,
-                                          TimeRange editTimeRange, bool playing, bool scrubbing, bool rendering,
-                                          bool shouldAllowBypassedProcessing) noexcept
-    : destBuffer (buffer), destBufferChannels (bufferChannels),
-      bufferStartSample (bufferStart), bufferNumSamples (bufferSize),
-      bufferForMidiMessages (midiBuffer), midiBufferOffset (midiOffset),
-      editTime (editTimeRange),
-      isPlaying (playing), isScrubbing (scrubbing), isRendering (rendering),
-      allowBypassedProcessing (shouldAllowBypassedProcessing)
-{}
-
 //==============================================================================
 Plugin::Wire::Wire (const juce::ValueTree& v, juce::UndoManager* um)  : state (v)
 {

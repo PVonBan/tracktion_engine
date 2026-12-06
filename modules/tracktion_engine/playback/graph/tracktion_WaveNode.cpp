@@ -273,6 +273,10 @@ public:
         for (auto& r : resamplers)
             r.reset();
 
+        for (auto& h : history)
+            h.fill (0.0f);
+
+        shortcut = false;
         hasBeenReset = true;
         timeSourceIsAheadDueToLatency = {};
     }
@@ -341,16 +345,41 @@ public:
             destScratchView.clear();
 
             if (! readResampling (destScratchView, *source, modifiedNumSourceFramesToRead,
-                                  resamplers, std::to_array (gains)))
+                                  resamplers, std::to_array (gains), &history))
                 return false;
 
             copy (destBuffer, destScratchView.fromFrame (numFramesToDrop));
             return true;
         }
 
+        // R8 (the CPU ledger, 2026-12-06): at a ratio of exactly 1 (the file at the session's rate, no varispeed) the
+        // Lagrange interpolator's output is the source delayed by its latency, sample for sample (its coefficients at a
+        // sub-sample position of 0 are exactly 1 and 0), and it cost 3,740 instructions a sample for 32 tracks, more than
+        // reading the files. So it is not called: each output is the source sample two back (the last five source samples
+        // are kept), added as the interpolator adds it (old + gain * sample). When the ratio moves off 1 the interpolators
+        // are first put back in the state they would have had (reset, then fed those five samples), so varispeed starts
+        // from the same place as before. Bit for bit against the interpolator: r8qa perf16 --lagrange-check, tests/ledger_null.sh.
+        if (ratio == 1.0 && numSourceFramesToRead == (int) numDestFrames)
+        {
+            shortcut = true;
+            return readStraight (destBuffer, *source, (int) numDestFrames, history, std::to_array (gains));
+        }
+
+        if (std::exchange (shortcut, false))
+            for (size_t c = 0; c < resamplers.size() && c < history.size(); ++c)
+            {
+                float scratch[historyLength] = {};
+                resamplers[c].reset();
+                resamplers[c].process (1.0, history[c].data(), scratch, historyLength);
+            }
+
         return readResampling (destBuffer, *source, numSourceFramesToRead,
-                               resamplers, std::to_array (gains));
+                               resamplers, std::to_array (gains), &history);
     }
+
+    static constexpr int historyLength = 5;              // (juce::LagrangeInterpolator's memory)
+    std::vector<std::array<float, historyLength>> history { resamplers.size() };
+    bool shortcut = false;
 
     const double destSampleRate;
     const double sourceSampleRate { source->getSampleRate() };
@@ -361,10 +390,62 @@ public:
     TimeDuration timeSourceIsAheadDueToLatency;
     bool hasBeenReset = true;
 
+    // (the last historyLength source samples of a channel, oldest first, after `src[0..n)`)
+    static void keepHistory (std::array<float, historyLength>& h, const float* src, int n)
+    {
+        float next[historyLength];
+        for (int k = 0; k < historyLength; ++k)
+        {
+            const int i = n - historyLength + k;            // the sample's place in src; negative = from the old history
+            next[k] = i >= 0 ? src[i] : h[(size_t) (i + historyLength)];
+        }
+        std::copy (std::begin (next), std::end (next), h.begin());
+    }
+
+    static bool readStraight (choc::buffer::ChannelArrayView<float> destBuffer,
+                              AudioReader& sourceReader, int numFrames,
+                              std::vector<std::array<float, historyLength>>& history,
+                              const std::array<float, 2> gains)
+    {
+        const auto numChannels = destBuffer.getNumChannels();
+        constexpr int latency = (int) juce::LagrangeInterpolator::getBaseLatency();     // 2
+
+        AudioScratchBuffer fileData ((int) numChannels, numFrames);
+        auto fileDataView = toBufferView (fileData.buffer);
+        const bool ok = sourceReader.readSamples (fileDataView);
+
+        for (choc::buffer::ChannelCount channel = 0; channel < numChannels; ++channel)
+        {
+            if (channel < (choc::buffer::ChannelCount) history.size())
+            {
+                const auto src = fileData.buffer.getReadPointer ((int) channel);
+                auto dest = destBuffer.getChannel (channel).data.data;
+                auto& h = history[(size_t) channel];
+                const float gain = gains[channel & 1];
+
+                for (int i = 0; i < numFrames; ++i)
+                {
+                    const int j = i - latency;
+                    const float sample = j >= 0 ? src[j] : h[(size_t) (j + historyLength)];
+                    dest[i] = dest[i] + gain * sample;      // (as GenericInterpolator::processAddingCallback)
+                }
+
+                keepHistory (h, src, numFrames);
+            }
+            else
+            {
+                destBuffer.getChannel (channel).clear();
+            }
+        }
+
+        return ok;
+    }
+
     static bool readResampling (choc::buffer::ChannelArrayView<float> destBuffer,
                                 AudioReader& sourceReader, int numSourceFramesToRead,
                                 std::vector<juce::LagrangeInterpolator>& resamplers_,
-                                const std::array<float, 2> gains)
+                                const std::array<float, 2> gains,
+                                std::vector<std::array<float, historyLength>>* history = nullptr)
     {
         const auto numChannels = destBuffer.getNumChannels();
         const auto numDestFrames = destBuffer.getNumFrames();
@@ -384,6 +465,9 @@ public:
 
                 auto& resampler = resamplers_[(size_t) channel];
                 resampler.processAdding (resamplerRatio, src, dest, (int) numDestFrames, gains[channel & 1]);
+
+                if (history != nullptr && channel < (choc::buffer::ChannelCount) history->size())
+                    keepHistory ((*history)[(size_t) channel], src, numSourceFramesToRead);
             }
             else
             {
