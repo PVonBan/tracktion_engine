@@ -359,7 +359,8 @@ public:
         // are kept), added as the interpolator adds it (old + gain * sample). When the ratio moves off 1 the interpolators
         // are first put back in the state they would have had (reset, then fed those five samples), so varispeed starts
         // from the same place as before. Bit for bit against the interpolator: r8qa perf16 --lagrange-check, tests/ledger_null.sh.
-        if (ratio == 1.0 && numSourceFramesToRead == (int) numDestFrames)
+        static const bool noShortcut = getenv ("R8_LEDGER_NOLAGRANGE") != nullptr;    // (the ledger's A/B)
+        if (! noShortcut && ratio == 1.0 && numSourceFramesToRead == (int) numDestFrames)
         {
             shortcut = true;
             return readStraight (destBuffer, *source, (int) numDestFrames, history, std::to_array (gains));
