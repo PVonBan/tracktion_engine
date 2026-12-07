@@ -1636,17 +1636,29 @@ std::unique_ptr<tracktion::graph::Node> createNodeForAudioTrack (AudioTrack& at,
     // nullptr to decline, leaving the input where it was.
     if (r8Channel && node == nullptr && liveInputNode == nullptr)
     {
+        // (R8 R6, 12/7: no SummingNode for none or one input. With render-ahead every input track is rendered ahead and
+        // excluded here, so each channel carried an empty SummingNode the player visited every callback - 32 of the live
+        // graph's ~140 node visits for 32 channels; one input is passed on as it is: a sum of one is a copy, bit for bit.)
+        std::vector<std::unique_ptr<Node>> inputs;
+        for (auto inputTrack : inputTracks)
+            if (auto n = createNodeForTrack (*inputTrack, params))
+                inputs.push_back (std::move (n));
         std::unique_ptr<Node> input;
-        if (! inputTracks.isEmpty())
+        if (inputs.size() == 1)
+        {
+            input = std::move (inputs.front());
+        }
+        else if (inputs.size() > 1)
         {
             auto sumNode = std::make_unique<SummingNode>();
-            for (auto inputTrack : inputTracks)
-                if (auto n = createNodeForTrack (*inputTrack, params))
-                    sumNode->addInput (std::move (n));
+            for (auto& n : inputs)
+                sumNode->addInput (std::move (n));
             input = std::move (sumNode);
         }
         if (auto channelNode = params.r8ChannelNodeFactory (at, input, params))
             return channelNode;
+        if (input == nullptr && ! inputTracks.isEmpty())
+            input = std::make_unique<SummingNode>();   // (declined, no input nodes: as before R6, an empty sum below)
         if (input != nullptr)           // declined: the input tracks' nodes carry on into the usual chain below
         {
             node = std::move (input);
