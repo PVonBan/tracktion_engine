@@ -1603,6 +1603,27 @@ struct WaveNode::PerChannelState
     juce::LagrangeInterpolator resampler;
     float lastSample = 0;
     bool resamplerNeedsPriming = true;
+
+    // R8 (the CPU ledger, docs/CPU_QUEUE.md R2, 2026-12-07): at a ratio of exactly 1 with the resampler's sub-sample
+    // position whole, a block is added straight (processSection). `consumed` is the resampler's memory, kept by hand: the
+    // last five source samples it would have consumed (oldest first; the two newest are the read-ahead past the block's end,
+    // which the resampler puts out first in the next block, whether or not that block follows on). `pos` mirrors its
+    // sub-sample position, so the straight path is taken only where its output is the source sample itself.
+    bool straight = false;
+    double pos = 1.0;
+    float consumed[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+
+    // (the last five of `consumed` followed by src[0..n): what the resampler's memory holds after consuming src[0..n))
+    void keepConsumed (const float* src, int n) noexcept
+    {
+        float next[5];
+        for (int k = 0; k < 5; ++k)
+        {
+            const int i = n - 5 + k;
+            next[k] = i >= 0 ? src[i] : consumed[i + 5];
+        }
+        std::copy (std::begin (next), std::end (next), std::begin (consumed));
+    }
 };
 
 
@@ -1848,6 +1869,7 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
         {
             state->resampler.reset();
             state->resamplerNeedsPriming = true;
+            state->straight = false;
             state->lastSample = 0.0;
         }
 
@@ -1882,13 +1904,73 @@ void WaveNode::processSection (ProcessContext& pc, juce::Range<int64_t> timeline
 
             auto& state = *channelState->getUnchecked ((int) channel);
 
+            const float gain = gains[channel & 1];
+
             if (std::exchange (state.resamplerNeedsPriming, false))
             {
                 float discarded[resamplerLatency];
                 state.resampler.process (1.0, src, discarded, resamplerLatency);
+                state.straight = false;
+                state.pos = 1.0;
+                std::fill (std::begin (state.consumed), std::end (state.consumed), 0.0f);
+                state.keepConsumed (src, resamplerLatency);
             }
 
-            state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gains[channel & 1]);
+            // R8 (the CPU ledger, 2026-12-06; docs/CPU_QUEUE.md R2, 2026-12-07): at a ratio of exactly 1 with the
+            // resampler's sub-sample position whole, the Lagrange interpolator's coefficients are exactly 1 and 0, and its
+            // output is the source sample two back from the one it consumes: the two it consumed at the end of the last
+            // block (the read-ahead past that block's end), then this block's src[0..]. That cost 3,740 instructions a
+            // sample for 32 tracks, more than reading the files, so the block is added straight instead, as the
+            // interpolator adds it (old + gain * sample), bit for bit, including the two samples it carries over a jump
+            // (a block that does not follow on from the last one: the interpolator's memory still holds the old
+            // position's read-ahead, and so does `consumed`; that was the one-ulp difference of the 12/6 try). `pos`
+            // mirrors the interpolator's sub-sample position through the blocks it does run (varispeed, a block whose
+            // file length is not its frame count), so the straight path returns only once that position is whole again;
+            // when the ratio moves off 1 the interpolator is first put back in the state it would have had.
+            // R8_LEDGER_NOLAGRANGE=1 turns the straight path off (the ledger's A/B); tests/ledger_null.sh is the null.
+            static const bool noStraight = getenv ("R8_LEDGER_NOLAGRANGE") != nullptr;
+
+            int used = (int) numFrames;         // (source samples consumed by this block)
+
+            if (! noStraight && ratio == 1.0 && state.pos == 1.0)
+            {
+                for (uint32_t i = 0; i < numFrames; ++i)
+                {
+                    const float sample = i < (uint32_t) resamplerLatency ? state.consumed[3 + i] : src[i];
+                    dest[i] = dest[i] + gain * sample;                      // (as GenericInterpolator::processAddingCallback)
+                }
+
+                state.straight = true;
+            }
+            else
+            {
+                if (std::exchange (state.straight, false))
+                {
+                    float discarded[5];
+                    state.resampler.reset();
+                    state.resampler.process (1.0, state.consumed, discarded, 5);    // (its memory as it would have been; pos stays 1)
+                }
+
+                used = state.resampler.processAdding (ratio, src + resamplerLatency, dest, (int) numFrames, gain);
+
+                // (the interpolator's sub-sample position, step for step as GenericInterpolator::interpolateImpl moves it)
+                if (ratio != 1.0 || state.pos != 1.0)
+                {
+                    double pos = state.pos;
+
+                    for (uint32_t i = 0; i < numFrames; ++i)
+                    {
+                        while (pos >= 1.0)
+                            pos -= 1.0;
+
+                        pos += ratio;
+                    }
+
+                    state.pos = pos;
+                }
+            }
+
+            state.keepConsumed (src + resamplerLatency, used);      // (what the interpolator consumed, or would have)
 
             if (lastSampleFadeLength > 0)
             {
