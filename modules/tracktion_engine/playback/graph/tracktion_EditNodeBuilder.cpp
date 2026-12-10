@@ -1294,12 +1294,6 @@ std::unique_ptr<tracktion::graph::Node> createSidechainInputNodeForPlugin (Plugi
     return sumNode;
 }
 
-// R8: the default, no node of its own (declared in tracktion_Plugin.h, where the graph's Node is not complete)
-std::unique_ptr<tracktion::graph::Node> Plugin::r8CreateNode (std::unique_ptr<tracktion::graph::Node>&, const CreateNodeParams&)
-{
-    return {};
-}
-
 std::unique_ptr<tracktion::graph::Node> createNodeForPlugin (Plugin& plugin, const TrackMuteState* trackMuteState, std::unique_ptr<Node> node,
                                                              const CreateNodeParams& params)
 {
@@ -2313,3 +2307,11 @@ std::unique_ptr<tracktion::graph::Node> r8CreateNodeForPlugin (Plugin& plugin, c
 }
 
 } // namespace tracktion::inline engine
+
+// R8: Plugin::r8CreateNode's default, no node of its own (declared in tracktion_Plugin.h, where the graph's Node is not
+// complete; defined here, at file scope with its full name, outside this file's anonymous namespace)
+std::unique_ptr<tracktion::graph::Node> tracktion::engine::Plugin::r8CreateNode (std::unique_ptr<tracktion::graph::Node>&,
+                                                                                const tracktion::engine::CreateNodeParams&)
+{
+    return {};
+}
