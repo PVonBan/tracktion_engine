@@ -8,6 +8,8 @@
     Tracktion Engine uses a GPL/commercial licence - see LICENCE.md for details.
 */
 
+namespace tracktion::inline graph { class Node; }   // R8 (Plugin::r8CreateNode)
+
 namespace tracktion::inline engine {
 
 /** Holds the information needed to construct a Plugin: the owning Edit,
@@ -131,6 +133,8 @@ struct PluginRenderContext
     allocate, lock, or perform I/O. Most other methods are message-thread only
     unless noted otherwise.
 */
+struct CreateNodeParams;   // R8 (r8CreateNode)
+
 class Plugin  : public Selectable,
                 public juce::ReferenceCountedObject,
                 public Exportable,
@@ -347,6 +351,13 @@ public:
 
     /** Returns the plugin's processing latency in seconds. */
     virtual double getLatencySeconds()                  { return 0.0; }
+
+    /** R8 (Recorder 8's tape rack, dci-recorder8 #171): a plug-in that builds its own graph node in place of the
+        engine's PluginNode. createNodeForPlugin calls this first, with the node feeding the plug-in: a non-null result
+        is used as the plug-in's node (it has taken `input`); nullptr leaves `input` as it was and the engine builds
+        its PluginNode as usual (the default). */
+    virtual std::unique_ptr<tracktion::graph::Node> r8CreateNode (std::unique_ptr<tracktion::graph::Node>& input,
+                                                                  const CreateNodeParams&);
 
     /** Returns the length of the plugin's tail in seconds (e.g. reverb decay). */
     virtual double getTailLength() const                { return 0.0; }

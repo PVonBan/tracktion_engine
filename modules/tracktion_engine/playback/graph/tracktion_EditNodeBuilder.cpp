@@ -1294,6 +1294,12 @@ std::unique_ptr<tracktion::graph::Node> createSidechainInputNodeForPlugin (Plugi
     return sumNode;
 }
 
+// R8: the default, no node of its own (declared in tracktion_Plugin.h, where the graph's Node is not complete)
+std::unique_ptr<tracktion::graph::Node> Plugin::r8CreateNode (std::unique_ptr<tracktion::graph::Node>&, const CreateNodeParams&)
+{
+    return {};
+}
+
 std::unique_ptr<tracktion::graph::Node> createNodeForPlugin (Plugin& plugin, const TrackMuteState* trackMuteState, std::unique_ptr<Node> node,
                                                              const CreateNodeParams& params)
 {
@@ -1308,6 +1314,10 @@ std::unique_ptr<tracktion::graph::Node> createNodeForPlugin (Plugin& plugin, con
 
     if (! plugin.isEnabled() && ! params.includeBypassedPlugins)
         return node;
+
+    // R8: a plug-in that builds its own node (Plugin::r8CreateNode; Recorder 8's tape rack)
+    if (auto own = plugin.r8CreateNode (node, params))
+        return own;
 
     // Query the incoming channel count from the input node
     const int incomingChannels = node->getNodeProperties().numberOfChannels;
