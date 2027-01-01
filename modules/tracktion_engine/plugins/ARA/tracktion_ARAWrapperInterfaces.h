@@ -789,7 +789,11 @@ public:
                                                               ARAMusicalContextHostRef, ARAContentType type)
     {
         if (type == kARAContentTypeSheetChords)
-            return ! fromHostRef (editRef)->getChordTrack()->getClips().isEmpty();
+        {
+            // (none while the Edit is being deleted: its chord track goes before the clips whose plug-ins may still ask)
+            auto chordTrack = fromHostRef (editRef)->getChordTrack();
+            return chordTrack != nullptr && ! chordTrack->getClips().isEmpty();
+        }
 
         return type == kARAContentTypeTempoEntries
             || type == kARAContentTypeBarSignatures
@@ -1026,7 +1030,9 @@ private:
         ChordReader (Edit& ed, const ARAContentTimeRange* range)
         {
             auto chordTrack = ed.getChordTrack();
-            jassert (! chordTrack->getClips().isEmpty());
+
+            if (chordTrack == nullptr || chordTrack->getClips().isEmpty())
+                return;
 
             auto rangeStartBeat = range ? ed.tempoSequence.toBeats (TimePosition::fromSeconds (range->start))
                                         : BeatPosition();
