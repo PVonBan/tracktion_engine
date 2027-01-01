@@ -108,18 +108,27 @@ struct EditProxyFunctions
         thread and explicitly permits deferred execution, but TransportControl must
         only be used from the message thread - so hop over to it, re-checking that
         the edit is still open when the callback finally runs. */
-    static void marshalToMessageThread (ARAPlaybackControllerHostRef ref, std::function<void (TransportControl&)> fn)
+    static void marshalToMessageThread (ARAPlaybackControllerHostRef ref, ARAFileReader::PlaybackRequest request,
+                                        std::function<void (TransportControl&)> fn)
     {
         if (auto tc = (TransportControl*) ref)
         {
             auto editPtr = &tc->edit;
             auto& engine = tc->edit.engine;
 
-            juce::MessageManager::callAsync ([&engine, editPtr, fn = std::move (fn)]
+            juce::MessageManager::callAsync ([&engine, editPtr, request, fn = std::move (fn)]
             {
                 for (auto e : engine.getActiveEdits().getEdits())
-                    if (e == editPtr)
-                        return fn (e->getTransport());
+                {
+                    if (e != editPtr)
+                        continue;
+
+                    // The app may run its own transport on top of the engine's
+                    if (auto& handler = ARAFileReader::getPlaybackRequestHandler(); handler != nullptr && handler (*e, request))
+                        return;
+
+                    return fn (e->getTransport());
+                }
             });
         }
     }
@@ -127,32 +136,32 @@ struct EditProxyFunctions
     static void ARA_CALL requestStartPlayback (ARAPlaybackControllerHostRef ref)
     {
         CRASH_TRACER
-        marshalToMessageThread (ref, [] (TransportControl& tc) { tc.play (false); });
+        marshalToMessageThread (ref, { ARAFileReader::PlaybackRequest::Type::start }, [] (TransportControl& tc) { tc.play (false); });
     }
 
     static void ARA_CALL requestStopPlayback (ARAPlaybackControllerHostRef ref)
     {
         CRASH_TRACER
-        marshalToMessageThread (ref, [] (TransportControl& tc) { tc.stop (false, false); });
+        marshalToMessageThread (ref, { ARAFileReader::PlaybackRequest::Type::stop }, [] (TransportControl& tc) { tc.stop (false, false); });
     }
 
     static void ARA_CALL requestSetPlaybackPosition (ARAPlaybackControllerHostRef ref, ARATimePosition timePosition)
     {
         CRASH_TRACER
-        marshalToMessageThread (ref, [timePosition] (TransportControl& tc) { tc.setPosition (TimePosition::fromSeconds (timePosition)); });
+        marshalToMessageThread (ref, { ARAFileReader::PlaybackRequest::Type::setPosition, timePosition }, [timePosition] (TransportControl& tc) { tc.setPosition (TimePosition::fromSeconds (timePosition)); });
     }
 
     static void ARA_CALL requestSetCycleRange (ARAPlaybackControllerHostRef ref, ARATimePosition startTime, ARATimeDuration duration)
     {
         CRASH_TRACER
-        marshalToMessageThread (ref, [startTime, duration] (TransportControl& tc)
+        marshalToMessageThread (ref, { ARAFileReader::PlaybackRequest::Type::setLoopRange, startTime, duration }, [startTime, duration] (TransportControl& tc)
                                      { tc.setLoopRange ({ TimePosition::fromSeconds (startTime), TimeDuration::fromSeconds (duration) }); });
     }
 
     static void ARA_CALL requestEnableCycle (ARAPlaybackControllerHostRef ref, ARABool enable)
     {
         CRASH_TRACER
-        marshalToMessageThread (ref, [enable] (TransportControl& tc) { tc.looping = enable != kARAFalse; });
+        marshalToMessageThread (ref, { ARAFileReader::PlaybackRequest::Type::setLooping, 0.0, 0.0, enable != kARAFalse }, [enable] (TransportControl& tc) { tc.looping = enable != kARAFalse; });
     }
 };
 
@@ -199,6 +208,27 @@ struct ModelUpdateFunctions
         });
     }
 
+    /** Modifications and regions both carry the persistent ID of their modification as
+        their host ref; nullptr means that any modification may have changed. */
+    static void noteChanged (ARAModelUpdateControllerHostRef hostRef, const juce::String* modificationID)
+    {
+        if (auto e = (Edit*) hostRef)
+        {
+            auto& changed = getChangedModifications()[e];
+
+            if (modificationID != nullptr)
+                changed.ids.insert (*modificationID);
+            else
+                changed.any = true;
+        }
+    }
+
+    static std::map<Edit*, ARAFileReader::ChangedModifications>& getChangedModifications()
+    {
+        static std::map<Edit*, ARAFileReader::ChangedModifications> changed;
+        return changed;
+    }
+
     static void ARA_CALL notifyAudioSourceAnalysisProgress (ARAModelUpdateControllerHostRef,
                                                             ARAAudioSourceHostRef,
                                                             ARAAnalysisProgressState,
@@ -212,26 +242,32 @@ struct ModelUpdateFunctions
                                                           ARAContentUpdateFlags)
     {
         CRASH_TRACER
+        noteChanged (hostRef, nullptr);
+
         if (auto e = (Edit*) hostRef)
             deferContentChanged (*e);
     }
 
     static void ARA_CALL notifyAudioModificationContentChanged (ARAModelUpdateControllerHostRef hostRef,
-                                                                ARAAudioModificationHostRef,
+                                                                ARAAudioModificationHostRef modification,
                                                                 const ARAContentTimeRange*,
                                                                 ARAContentUpdateFlags)
     {
         CRASH_TRACER
+        noteChanged (hostRef, (const juce::String*) modification);
+
         if (auto e = (Edit*) hostRef)
             deferContentChanged (*e);
     }
 
     static void ARA_CALL notifyPlaybackRegionContentChanged (ARAModelUpdateControllerHostRef hostRef,
-                                                             ARAPlaybackRegionHostRef,
+                                                             ARAPlaybackRegionHostRef region,
                                                              const ARAContentTimeRange*,
                                                              ARAContentUpdateFlags)
     {
         CRASH_TRACER
+        noteChanged (hostRef, (const juce::String*) region);
+
         if (auto e = (Edit*) hostRef)
             deferContentChanged (*e);
     }

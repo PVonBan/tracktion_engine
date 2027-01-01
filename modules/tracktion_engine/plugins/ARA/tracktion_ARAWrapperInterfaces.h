@@ -1399,10 +1399,10 @@ public:
         auto audioModificationProperties = getAudioModificationProperties();
         if (instanceToClone != nullptr)
             audioModificationRef = doc.dci->cloneAudioModification (doc.dcRef, instanceToClone->audioModificationRef,
-                                                                     toHostRef (&doc.edit), &audioModificationProperties);
+                                                                     (ARAAudioModificationHostRef) &persistentID, &audioModificationProperties);
         else
             audioModificationRef = doc.dci->createAudioModification (doc.dcRef, audioSource.audioSourceRef,
-                                                                     toHostRef (&doc.edit), &audioModificationProperties);
+                                                                     (ARAAudioModificationHostRef) &persistentID, &audioModificationProperties);
     }
     ~AudioModificationWrapper()
     {
@@ -1559,7 +1559,7 @@ public:
         auto playbackRegionProperties = getPlaybackRegionProperties();
         playbackRegionRef = doc.dci->createPlaybackRegion (doc.dcRef,
                                                            audioModificationRef,
-                                                           toHostRef (&doc.edit),
+                                                           (ARAPlaybackRegionHostRef) &audioModification.getPersistentID(),
                                                            &playbackRegionProperties);
     }
 
@@ -1589,7 +1589,7 @@ public:
         auto playbackRegionProperties = getPlaybackRegionProperties();
         playbackRegionRef = doc.dci->createPlaybackRegion (doc.dcRef,
                                                            audioModificationRef,
-                                                           toHostRef (&doc.edit),
+                                                           (ARAPlaybackRegionHostRef) &audioModification.getPersistentID(),
                                                            &playbackRegionProperties);
     }
 

@@ -88,6 +88,36 @@ public:
         This re-reads the content and broadcasts a change message. */
     void contentHasChanged();
 
+    /** The modifications whose content plugins have reported as changed. */
+    struct ChangedModifications
+    {
+        std::set<juce::String> ids;     /**< As getAudioModificationPersistentID(). */
+        bool any = false;               /**< Something wider changed: it could be any of them. */
+    };
+
+    /** Returns what has changed in an Edit since the last call, and forgets it. An app
+        that saves the plugins' edits can then ask for the archives of those clips only. */
+    static ChangedModifications takeChangedModifications (Edit&);
+
+    /** What a plugin asks of the transport through its own playback controls. */
+    struct PlaybackRequest
+    {
+        enum class Type { start, stop, setPosition, setLoopRange, setLooping };
+
+        Type type;
+        double start = 0.0, length = 0.0;   /**< Seconds: the position, or the loop. */
+        bool looping = false;
+    };
+
+    /** An app with a transport of its own can set this to carry out the plugins' playback
+        requests itself. Called on the message thread; return false to let the engine do it. */
+    static std::function<bool (Edit&, const PlaybackRequest&)>& getPlaybackRequestHandler();
+
+    /** Shows the plugin where the stopped playhead and the loop are, with one silent block:
+        plugins only hear about the transport while they are processed. Does nothing while
+        playing. Message thread only. */
+    void showStoppedPosition (TimePosition, TimeRange loop, bool looping);
+
     /** Store a partial ARA archive of this clip's plugin edits for copy/paste.
         Returns an empty MemoryBlock if ARA is not active. */
     juce::MemoryBlock storeARAArchiveForCopy();

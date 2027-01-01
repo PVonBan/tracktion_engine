@@ -921,6 +921,59 @@ void ARAFileReader::contentHasChanged()
         player->contentHasChanged();
 }
 
+ARAFileReader::ChangedModifications ARAFileReader::takeChangedModifications (Edit& edit)
+{
+    TRACKTION_ASSERT_MESSAGE_THREAD
+    return std::exchange (ARAClipPlayer::ModelUpdateFunctions::getChangedModifications()[&edit], {});
+}
+
+void ARAFileReader::showStoppedPosition (TimePosition time, TimeRange loop, bool looping)
+{
+    CRASH_TRACER
+    TRACKTION_ASSERT_MESSAGE_THREAD
+
+    auto plugin = getPlugin();
+    auto instance = plugin != nullptr ? plugin->getAudioPluginInstance() : nullptr;
+
+    if (instance == nullptr || plugin->edit.getTransport().isPlaying()
+         || instance->getSampleRate() <= 0.0 || instance->getBlockSize() <= 0)
+        return;
+
+    struct StoppedPlayHead  : public juce::AudioPlayHead
+    {
+        juce::Optional<PositionInfo> getPosition() const override   { return info; }
+        PositionInfo info;
+    };
+
+    StoppedPlayHead playHead;
+    auto& info = playHead.info;
+    auto position = createPosition (plugin->edit.tempoSequence);
+    const auto ppqOf = [&position] (TimePosition t) { position.set (t); return position.getPPQTime(); };
+
+    if (! loop.isEmpty())
+        info.setLoopPoints (juce::AudioPlayHead::LoopPoints ({ ppqOf (loop.getStart()), ppqOf (loop.getEnd()) }));
+
+    info.setIsLooping (looping && ! loop.isEmpty());
+    info.setTimeInSeconds (time.inSeconds());
+    info.setTimeInSamples (toSamples (time, instance->getSampleRate()));
+    info.setPpqPosition (ppqOf (time));
+    info.setPpqPositionOfLastBarStart (position.getPPQTimeOfBarStart());
+    info.setBpm (position.getTempo());
+    const auto timeSig = position.getTimeSignature();
+    info.setTimeSignature (juce::AudioPlayHead::TimeSignature ({ timeSig.numerator, timeSig.denominator }));
+
+    juce::AudioBuffer<float> audio (std::max (instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()),
+                                    instance->getBlockSize());
+    audio.clear();
+    juce::MidiBuffer midi;
+
+    const juce::ScopedLock sl (processLock);
+    auto before = instance->getPlayHead();
+    instance->setPlayHead (&playHead);
+    instance->processBlock (audio, midi);
+    instance->setPlayHead (before);
+}
+
 juce::MemoryBlock ARAFileReader::storeARAArchiveForCopy()
 {
     if (player != nullptr)
@@ -1541,6 +1594,8 @@ bool ARAFileReader::isAnalysingContent()                       { return false; }
 juce::MidiMessageSequence ARAFileReader::getAnalysedMIDISequence()   { return {}; }
 void ARAFileReader::sourceClipChanged()                        {}
 void ARAFileReader::contentHasChanged()                        {}
+ARAFileReader::ChangedModifications ARAFileReader::takeChangedModifications (Edit&) { return {}; }
+void ARAFileReader::showStoppedPosition (TimePosition, TimeRange, bool) {}
 juce::MemoryBlock ARAFileReader::storeARAArchiveForCopy()      { return {}; }
 void ARAFileReader::restoreARAArchiveForPaste (const juce::MemoryBlock&, const juce::String&, const juce::String&, const juce::String&) {}
 juce::String ARAFileReader::getAudioSourcePersistentID() const { return {}; }
@@ -1569,6 +1624,12 @@ bool ARADocumentHolder::bindPluginToDocument (ExternalPlugin&, const juce::Plugi
 //==============================================================================
 // Static utility methods that work regardless of ARA being enabled
 namespace tracktion::inline engine {
+
+std::function<bool (Edit&, const ARAFileReader::PlaybackRequest&)>& ARAFileReader::getPlaybackRequestHandler()
+{
+    static std::function<bool (Edit&, const PlaybackRequest&)> handler;
+    return handler;
+}
 
 juce::String ARAFileReader::readRawIXMLFromSourceFile (const juce::File& file)
 {
