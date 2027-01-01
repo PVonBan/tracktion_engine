@@ -173,14 +173,26 @@ struct ModelUpdateFunctions
     /** These notifications arrive from inside our own notifyModelUpdates() call, so
         updating the document synchronously here would reenter the plugin's document
         controller - defer to the next message loop iteration instead, re-checking
-        that the edit is still open when the callback runs. */
+        that the edit is still open when the callback runs.
+
+        One edit in a plugin reports the modification and each of its regions, and
+        every report refreshes every ARA clip of the edit: reports that arrive
+        before the refresh share it. */
     static void deferContentChanged (Edit& edit)
     {
+        TRACKTION_ASSERT_MESSAGE_THREAD
+        static std::set<Edit*> waiting;
+
         auto editPtr = &edit;
         auto& engine = edit.engine;
 
+        if (! waiting.insert (editPtr).second)
+            return;
+
         juce::MessageManager::callAsync ([&engine, editPtr]
         {
+            waiting.erase (editPtr);
+
             for (auto e : engine.getActiveEdits().getEdits())
                 if (e == editPtr)
                     return notifyARAContentChanged (*e);
